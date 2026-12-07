@@ -9,18 +9,21 @@
 
 **[English](#what-it-is) | [简体中文](#中文说明)**
 
-> A [pi](https://pi.dev) extension that shows your **real server-side quota** for Zhipu GLM / Z.ai Coding Plans inline in the footer status bar.
+> A [pi](https://pi.dev) extension that shows your **real server-side quota** for Zhipu GLM / Z.ai Coding Plans on pi's footer status line.
 
 ## What it is
 
 Displays Zhipu/Z.ai Coding Plan quotas directly in pi's footer — accurate across devices, with reset countdown. No more switching to a web page to check "how much am I down to".
 
 ```
-~/proj (main)  ↑1k ↓227 0.6%/200K zai 5h 28% (auto)        glm-5.1
-                                              └──── badge
+~/proj (main) • session
+↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1
+⚡ TPS: 25.0 tok/s zai 5h 28%
+                  └──── badge
 ```
 
 - `zai 5h 28%` — 28% of the 5-hour rolling token window used, colored green/yellow/red by usage
+- Lives on the footer's extension status line, shared with other extensions' statuses (above: pi-token-speed's `⚡ TPS`)
 - When the server API is unreachable, falls back to scanning local session JSONLs for a **local approximation** (distinguished by a `~` prefix)
 - `/usage` toggles a detail popup: plan tier / 5h tokens / weekly quota / tool quotas / reset times
 
@@ -67,26 +70,31 @@ pi install git:github.com/Alec01/pi-zai-usage
 
 ## Rendering notes
 
-Uses `ctx.ui.setFooter()` with a single-line layout `pwd  stats ···· model`; the badge is injected into stats between the context-window % and `(auto)`. On narrow terminals it degrades progressively — provider prefix → path (full → last 2 segments → last segment) → thinking suffix → branch → whole path → cache stats → model name — keeping core stats (badge / context %) intact, with no mid-word `...` truncation.
+pi's native footer stays as it is (two lines: `cwd (branch) • session`, then stats + model). The badge is published with `ctx.ui.setStatus("zai-usage", …)`, so it appears on the footer's **extension status line** — the line below the stats line that pi fills with every extension's status, sorted by key. With pi-token-speed installed the row reads `⚡ TPS: 25.0 tok/s zai 5h 28%`; without it, just `zai 5h 28%`.
 
-> `setStatus()` pins badges to a separate extension status row that can't merge into the stats line — hence `setFooter`.
+The text is re-published only when the quota or local estimate changes (after each `message_end` and on a 60 s poll), so nothing scans the session on every frame. On narrow terminals pi truncates the row with `...`.
+
+> Why not `setFooter()`? Earlier versions took the footer over to inline the badge into the stats line, which replaced pi's own layout and pushed other extensions' statuses onto a separate line. `setStatus` keeps the native footer and puts every badge on one shared row.
 
 ---
 
 ## 中文说明
 
-> pi coding agent 扩展：在 footer 状态行内联显示智谱 GLM / Z.ai Coding Plan 的**真实服务端配额**。
+> pi coding agent 扩展：在 footer 状态行显示智谱 GLM / Z.ai Coding Plan 的**真实服务端配额**。
 
 ### 这是什么
 
 把智谱/Z.ai Coding Plan 的服务端配额，直接显示在 pi 的底部状态行（footer）里，跨设备准确、带重置倒计时。不再需要切到网页查「我还剩多少额度」。
 
 ```
-~/proj (main)  ↑1k ↓227 0.6%/200K zai 5h 28% (auto)        glm-5.1
-                                              └──── 徽标
+~/proj (main) • session
+↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1
+⚡ TPS: 25.0 tok/s zai 5h 28%
+                  └──── 徽标
 ```
 
 - `zai 5h 28%` — 5 小时滚动 token 窗口已用 28%，绿/黄/红按用量着色
+- 徽标位于 footer 的扩展状态行，与其他扩展的状态同行（上例为 pi-token-speed 的 `⚡ TPS`）
 - 当服务端 API 不可达时，回退到扫描本机会话 JSONL 做**本地近似**（`~` 前缀区分）
 - `/usage` 命令弹出配额明细：套餐档位 / 5h token / 周配额 / 工具额度 / 重置时间，再次执行关闭
 
@@ -135,9 +143,11 @@ pi install git:github.com/Alec01/pi-zai-usage
 
 ### 渲染说明
 
-用 `ctx.ui.setFooter()` 接管 footer，采用**单行布局** `pwd  stats ···· model`，徽标注入 stats 的「上下文窗口」与「(auto)」之间。窄终端下按可舍弃程度逐级降级：provider 前缀 → 路径（完整 → 末 2 段 → 末 1 段）→ thinking 后缀 → 分支 → 整段路径 → 缓存统计 → 模型名；核心 stats（含徽标 / 上下文%）尽量保完整，不会出现「…」截断。
+不接管 pi 原生 footer（两行：`cwd (分支) • 会话名` / stats + 模型）。徽标通过 `ctx.ui.setStatus("zai-usage", …)` 发布，显示在 footer 的**扩展状态行**——stats 行下方那一行，pi 会把所有扩展的状态按 key 排序后拼在同一行。装了 pi-token-speed 时这一行是 `⚡ TPS: 25.0 tok/s zai 5h 28%`；没装时只有 `zai 5h 28%`。
 
-> `setStatus()` 的徽标会被固定到单独的「扩展状态行」，无法并入 stats 行，故用 `setFooter`。
+徽标文本只在配额 / 本地估算变化时重新发布（每次 `message_end` 之后与 60 秒轮询），不会每帧扫描会话。窄终端下由 pi 用 `...` 截断该行。
+
+> 为什么不再用 `setFooter()`？旧版本为了把徽标内联进 stats 行而接管了整个 footer，这会替换 pi 自己的布局，并把其他扩展的状态挤到单独一行。`setStatus` 保留原生 footer，让所有徽标共享同一行。
 
 ## License
 

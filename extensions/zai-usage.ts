@@ -1,6 +1,6 @@
 /**
  * zai-usage.ts — show your **real server-side quota** for Zhipu GLM / Z.ai Coding Plan
- * inline in pi's footer status bar.
+ * on pi's footer status line.
  *
  * Zhipu/Z.ai actually exposes a quota endpoint (per cc-switch's coding_plan implementation):
  *   GET {base}/api/monitor/usage/quota/limit
@@ -17,11 +17,14 @@
  * When the API is unreachable, falls back to scanning local session JSONLs for a local
  * approximation (distinguished by a ~ prefix).
  *
- * Rendering: takes over the footer with ctx.ui.setFooter(), **single-line layout**
- * `pwd  stats ···· model`, badge injected between the context-window % and "(auto)":
- *   `~/proj (main)  ↑1k ↓227 0.6%/200K zai 5h 28% (auto)        glm-5.1`
- * setStatus() pins badges to a separate extension status row that can't merge into the
- * stats line — hence setFooter.
+ * Rendering: leaves pi's native footer alone and publishes the badge with
+ * ctx.ui.setStatus("zai-usage", …), so it joins the footer's extension status line (shared
+ * with other extensions' statuses, e.g. pi-token-speed's `⚡ TPS`):
+ *   `~/proj (main) • session`
+ *   `↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1`
+ *   `⚡ TPS: 25.0 tok/s zai 5h 28%`
+ * The status text is only re-published when the quota / local estimate changes (message_end,
+ * 60 s poll) — nothing scans the session on every frame.
  *
  * Environment variables:
  *   PI_USAGE_BASE      quota endpoint host (default auto per provider: zai-coding-cn→bigmodel.cn, else z.ai)
@@ -34,9 +37,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const WIDGET_KEY = "zai-usage-detail";
+const STATUS_KEY = "zai-usage";
 
 // ── Compact number formatting ────────────────────────────────────────────
 function fmt(n: number): string {
@@ -44,26 +47,6 @@ function fmt(n: number): string {
 	if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
 	return `${(n / 1_000_000).toFixed(2)}M`;
 }
-/** Footer token format (mirrors pi's default footer formatTokens) */
-function formatTokens(count: number): string {
-	if (count < 1000) return count.toString();
-	if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
-	if (count < 1_000_000) return `${Math.round(count / 1000)}k`;
-	if (count < 10_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-	return `${Math.round(count / 1_000_000)}M`;
-}
-/** cwd → footer display (home replaced with ~) */
-function formatCwdForFooter(cwd: string, home: string | undefined): string {
-	if (!home) return cwd;
-	const resolvedCwd = path.resolve(cwd);
-	const resolvedHome = path.resolve(home);
-	const rel = path.relative(resolvedHome, resolvedCwd);
-	const inside =
-		rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-	if (!inside) return cwd;
-	return rel === "" ? "~" : `~${path.sep}${rel}`;
-}
-
 // ── Server-side quota ──────────────────────────────────────────────
 interface LimitTier {
 	percentage: number;
@@ -213,7 +196,6 @@ function computeWindowLocal(globalRoot: string, windowMs: number, providerMatch:
 export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let widgetOpen = false;
-	let capturedTui: any;
 
 	const windowH = Number(process.env.PI_USAGE_WINDOW_H ?? 5) || 5;
 	const windowMs = windowH * 3600 * 1000;
@@ -222,7 +204,6 @@ export default function (pi: ExtensionAPI) {
 	let local: LocalTotals | null = null; // local fallback
 	let lastFetch = 0;
 	let fetching = false;
-	let autoCompact: boolean | undefined;
 
 	function providerMatch(ctx: any): string {
 		return process.env.PI_USAGE_PROVIDER ?? ctx?.model?.provider ?? "zai";
@@ -273,30 +254,12 @@ export default function (pi: ExtensionAPI) {
 			/* ignore */
 		} finally {
 			fetching = false;
-			capturedTui?.requestRender();
+			publishBadge(ctx); // quota / local estimate just changed → refresh the status line
 			if (widgetOpen) renderWidget(ctx);
 		}
 	}
 
-	function readAutoCompact(ctx: any): boolean {
-		if (autoCompact !== undefined) return autoCompact;
-		let enabled = true;
-		try {
-			const agentDir = path.dirname(globalRoot(ctx));
-			for (const f of [path.join(agentDir, "settings.json"), path.join(ctx.cwd, ".pi", "settings.json")]) {
-				if (fs.existsSync(f)) {
-					const s = JSON.parse(fs.readFileSync(f, "utf8"));
-					if (s?.compaction?.enabled !== undefined) enabled = !!s.compaction.enabled;
-				}
-			}
-		} catch {
-			/* default true */
-		}
-		autoCompact = enabled;
-		return enabled;
-	}
-
-	/** Badge (colored) for the stats line; undefined = omit while quota isn't ready */
+	/** Badge (colored) for the extension status line; undefined = nothing to show yet */
 	function zaiBadge(ctx: any, theme: any): string | undefined {
 		if (quota?.tokens) {
 			const pct = quota.tokens.percentage;
@@ -307,171 +270,11 @@ export default function (pi: ExtensionAPI) {
 		return undefined; // loading/failed: omit the badge
 	}
 
-	/** Single-line footer: `pwd  stats ···· model`; the zai badge goes between the window % and "(auto)" */
-	function renderFooter(ctx: any, theme: any, footerData: any, width: number): string[] {
-		const state: any = { model: ctx.model, thinkingLevel: ctx.thinkingLevel };
-		let inT = 0,
-			outT = 0,
-			cacheRead = 0,
-			cacheWrite = 0,
-			cost = 0;
-		let latestCacheHitRate: number | undefined;
-		try {
-			for (const e of ctx.sessionManager.getEntries()) {
-				if (e.type === "message" && e.message?.role === "assistant") {
-					const u = e.message.usage || {};
-					inT += u.input || 0;
-					outT += u.output || 0;
-					cacheRead += u.cacheRead || 0;
-					cacheWrite += u.cacheWrite || 0;
-					cost += u.cost?.total || 0;
-					const p = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-					latestCacheHitRate = p > 0 ? ((u.cacheRead || 0) / p) * 100 : undefined;
-				} else if (e.type === "message" && e.message?.role === "toolResult" && e.message?.usage) {
-					const u = e.message.usage;
-					inT += u.input || 0;
-					outT += u.output || 0;
-					cacheRead += u.cacheRead || 0;
-					cacheWrite += u.cacheWrite || 0;
-					cost += u.cost?.total || 0;
-				} else if ((e.type === "branch_summary" || e.type === "compaction") && e.usage) {
-					const u = e.usage;
-					inT += u.input || 0;
-					outT += u.output || 0;
-					cacheRead += u.cacheRead || 0;
-					cacheWrite += u.cacheWrite || 0;
-					cost += u.cost?.total || 0;
-				}
-			}
-		} catch {
-			/* ignore */
-		}
-		const contextUsage = ctx.getContextUsage?.();
-		const contextWindow = contextUsage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
-		const contextPercentValue = contextUsage?.percent ?? 0;
-		const contextPercent =
-			contextUsage?.percent !== null && contextUsage?.percent !== undefined
-				? contextPercentValue.toFixed(1)
-				: "?";
-
-		const pwdBase = formatCwdForFooter(ctx.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
-		const branch = footerData.getGitBranch();
-		const sessionName = ctx.sessionManager.getSessionName?.();
-		const pwdSuffix = `${branch ? ` (${branch})` : ""}${sessionName ? ` • ${sessionName}` : ""}`;
-
-		const statsHead: string[] = [];
-		const statsCache: string[] = []; // cache details — dropped first when the line gets tight
-		const statsTail: string[] = [];
-		if (inT) statsHead.push(`↑${formatTokens(inT)}`);
-		if (outT) statsHead.push(`↓${formatTokens(outT)}`);
-		if (cacheRead) statsCache.push(`R${formatTokens(cacheRead)}`);
-		if (cacheWrite) statsCache.push(`W${formatTokens(cacheWrite)}`);
-		if ((cacheRead > 0 || cacheWrite > 0) && latestCacheHitRate !== undefined) {
-			statsCache.push(`CH${latestCacheHitRate.toFixed(1)}%`);
-		}
-		const usingSubscription = state.model ? state.model.provider === "kimi-coding" : false;
-		if (cost || usingSubscription) statsTail.push(`$${cost.toFixed(3)}${usingSubscription ? " (sub)" : ""}`);
-
-		// context percentage: `pct/window [zai] (auto)`
-		const autoIndicator = readAutoCompact(ctx) ? " (auto)" : "";
-		const windowStr =
-			contextPercent === "?"
-				? `?/${formatTokens(contextWindow)}`
-				: `${contextPercent}%/${formatTokens(contextWindow)}`;
-		const badge = zaiBadge(ctx, theme);
-		const contextPercentDisplay = badge ? `${windowStr} ${badge}${autoIndicator}` : `${windowStr}${autoIndicator}`;
-
-		let contextPercentStr: string;
-		if (contextPercentValue > 90) contextPercentStr = theme.fg("error", contextPercentDisplay);
-		else if (contextPercentValue > 70) contextPercentStr = theme.fg("warning", contextPercentDisplay);
-		else contextPercentStr = contextPercentDisplay;
-		statsTail.push(contextPercentStr);
-		if (process.env.PI_EXPERIMENTAL === "1") {
-			statsTail.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
-		}
-		let statsLeft = [...statsHead, ...statsCache, ...statsTail].join(" ");
-		const statsSlim = [...statsHead, ...statsTail].join(" "); // same line with cache stats dropped
-
-		// right side: model name (+ thinking / provider)
-		const modelName = state.model?.id || "no-model";
-		let rightSideWithoutProvider = modelName;
-		if (state.model?.reasoning) {
-			const thinkingLevel = state.thinkingLevel || "off";
-			rightSideWithoutProvider =
-				thinkingLevel === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinkingLevel}`;
-		}
-		let rightSide = rightSideWithoutProvider;
-		if (footerData.getAvailableProviderCount() > 1 && state.model) {
-			rightSide = `(${state.model.provider}) ${rightSideWithoutProvider}`;
-		}
-
-		// ── single-line footer: `pwd  stats ···· model` ──
-		// Degrade progressively when the line is tight — most disposable first:
-		//   provider prefix → path detail (full → last 2 segments → last segment) →
-		//   thinking suffix → branch/session suffix → whole path → cache stats → model name.
-		// Core stats (in/out/cost/context% + zai badge) stay intact; no mid-word "..." —
-		// pieces shrink or disappear instead, freeing room for the information that matters.
-		const sep = "  ";
-		const minPad = 2;
-		const fits = (p: string, s: string, r: string) =>
-			(p === "" ? 0 : visibleWidth(p) + sep.length) + visibleWidth(s) + minPad + visibleWidth(r) <= width;
-
-		// path-only variants of pwdBase: full → last 2 segments → last segment
-		const segs = pwdBase.split(/[\\/]+/).filter(Boolean);
-		const psep = pwdBase.includes("\\") ? "\\" : "/";
-		const last1 = segs.length ? segs[segs.length - 1] : "";
-		const last2 = segs.length > 2 ? segs.slice(-2).join(psep) : "";
-
-		let pwdStr = pwdBase + pwdSuffix;
-		// 1) drop provider prefix
-		if (!fits(pwdStr, statsLeft, rightSide)) rightSide = rightSideWithoutProvider;
-		// 2) shrink path, keeping the branch/session suffix
-		if (!fits(pwdStr, statsLeft, rightSide) && last2) pwdStr = last2 + pwdSuffix;
-		if (!fits(pwdStr, statsLeft, rightSide)) pwdStr = last1 + pwdSuffix;
-		// 3) drop thinking suffix, keep the bare model name
-		if (!fits(pwdStr, statsLeft, rightSide) && rightSide !== modelName) rightSide = modelName;
-		// 4) drop branch/session suffix
-		if (!fits(pwdStr, statsLeft, rightSide)) pwdStr = last1;
-		// 5) drop the path entirely — stats get the room
-		if (!fits(pwdStr, statsLeft, rightSide)) pwdStr = "";
-		// 6) drop cache stats (R/W/CH) before touching the model name
-		if (!fits(pwdStr, statsLeft, rightSide) && statsSlim.length < statsLeft.length) statsLeft = statsSlim;
-		// 7) still not fitting → truncate/drop the model name
-		const leftW = pwdStr === "" ? visibleWidth(statsLeft) : visibleWidth(pwdStr) + sep.length + visibleWidth(statsLeft);
-		if (leftW + minPad + visibleWidth(rightSide) > width) {
-			const availForRight = width - leftW - minPad;
-			rightSide = availForRight > 4 ? truncateToWidth(rightSide, availForRight, "") : "";
-		}
-		const rightW = visibleWidth(rightSide);
-
-		// coloring: pwd / token stats dim, context % keeps its own color
-		const pwdColored = pwdStr === "" ? "" : theme.fg("dim", pwdStr) + sep;
-		const statsColored = theme.fg("dim", statsLeft);
-		const rightColored = rightW === 0 ? "" : theme.fg("dim", rightSide);
-		const pad = " ".repeat(Math.max(minPad, width - leftW - rightW));
-		const lines = [pwdColored + statsColored + pad + rightColored];
-
-		const extensionStatuses = footerData.getExtensionStatuses();
-		if (extensionStatuses.size > 0) {
-			const others = Array.from(extensionStatuses.entries())
-				.filter(([key]) => key !== "zai-usage")
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([, text]) => text.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim());
-			if (others.length > 0) lines.push(truncateToWidth(others.join(" "), width, theme.fg("dim", "...")));
-		}
-		return lines;
-	}
-
-	function setupFooter(ctx: any): void {
-		ctx.ui.setFooter((tui: any, theme: any, footerData: any) => {
-			capturedTui = tui;
-			const unsub = footerData.onBranchChange(() => tui.requestRender());
-			return {
-				dispose: unsub,
-				invalidate() {},
-				render: (width: number) => renderFooter(ctx, theme, footerData, width),
-			};
-		});
+	/** Publish the badge to the extension status line (third line of pi's native footer) */
+	function publishBadge(ctx: any): void {
+		if (ctx?.mode !== "tui") return;
+		// undefined = clear the entry (still loading / API failed and no local estimate)
+		ctx.ui.setStatus(STATUS_KEY, zaiBadge(ctx, ctx.ui.theme));
 	}
 
 	function renderWidget(ctx: any): void {
@@ -522,7 +325,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_e, ctx) => {
 		lastCtx = ctx;
 		if (ctx.mode !== "tui") return;
-		setupFooter(ctx);
+		publishBadge(ctx);
 		refreshQuota(ctx);
 		if (!timer) {
 			// periodic refresh: rolling window slides / quota changes over time
