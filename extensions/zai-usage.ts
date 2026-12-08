@@ -14,8 +14,9 @@
  *   - TIME_LIMIT   unit=5: tools/search (monthly)
  * This extension uses TOKENS_LIMIT(unit=3) as the main badge — accurate across devices,
  * with reset countdown.
- * When the API is unreachable, falls back to scanning local session JSONLs for a local
- * approximation (distinguished by a ~ prefix).
+ * No local-session fallback: a per-machine token count would not match the server-side window
+ * (other devices, cache tokens, provider matching), so while the API is unreachable the badge
+ * is simply omitted.
  *
  * Rendering: leaves pi's native footer alone and publishes the badge with
  * ctx.ui.setStatus("zai-usage", …), so it joins the footer's extension status line (shared
@@ -23,13 +24,11 @@
  *   `~/proj (main) • session`
  *   `↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1`
  *   `⚡ TPS: 25.0 tok/s zai 5h 28%`
- * The status text is only re-published when the quota / local estimate changes (message_end,
- * 60 s poll) — nothing scans the session on every frame.
+ * The status text is only re-published after each quota refresh (message_end, 60 s poll, at most
+ * one request per 30 s) — nothing touches the session on every frame.
  *
  * Environment variables:
  *   PI_USAGE_BASE      quota endpoint host (default auto per provider: zai-coding-cn→bigmodel.cn, else z.ai)
- *   PI_USAGE_WINDOW_H  rolling window hours for the local fallback (default 5)
- *   PI_USAGE_PROVIDER  provider substring match for the local fallback
  *
  * Command:
  *   /usage   toggle the quota detail popup (plan tier / 5h tokens / tool quotas / reset times)
@@ -41,12 +40,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const WIDGET_KEY = "zai-usage-detail";
 const STATUS_KEY = "zai-usage";
 
-// ── Compact number formatting ────────────────────────────────────────────
-function fmt(n: number): string {
-	if (n < 1000) return `${Math.round(n)}`;
-	if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-	return `${(n / 1_000_000).toFixed(2)}M`;
-}
 // ── Server-side quota ──────────────────────────────────────────────
 interface LimitTier {
 	percentage: number;
@@ -116,98 +109,14 @@ async function fetchQuota(base: string, apiKey: string): Promise<Quota | null> {
 	};
 }
 
-// ── Local fallback: scan session JSONLs ────────────────────────────────
-interface LocalTotals {
-	total: number;
-	input: number;
-	output: number;
-	cache: number;
-}
-function computeWindowLocal(globalRoot: string, windowMs: number, providerMatch: string): LocalTotals {
-	const cutoff = Date.now() - windowMs;
-	let total = 0,
-		input = 0,
-		output = 0,
-		cache = 0;
-	let projectDirs: string[] = [];
-	try {
-		projectDirs = fs
-			.readdirSync(globalRoot, { withFileTypes: true })
-			.filter((d) => d.isDirectory())
-			.map((d) => path.join(globalRoot, d.name));
-	} catch {
-		return { total, input, output, cache };
-	}
-	for (const dir of projectDirs) {
-		let files: string[] = [];
-		try {
-			files = fs
-				.readdirSync(dir)
-				.filter((f) => f.endsWith(".jsonl"))
-				.map((f) => path.join(dir, f));
-		} catch {
-			continue;
-		}
-		for (const file of files) {
-			let stat;
-			try {
-				stat = fs.statSync(file);
-			} catch {
-				continue;
-			}
-			if (stat.mtimeMs < cutoff) continue;
-			let content: string;
-			try {
-				content = fs.readFileSync(file, "utf8");
-			} catch {
-				continue;
-			}
-			for (const line of content.split("\n")) {
-				const t = line.trim();
-				if (!t) continue;
-				let e: any;
-				try {
-					e = JSON.parse(t);
-				} catch {
-					continue;
-				}
-				if (e.type !== "message") continue;
-				const m = e.message;
-				if (!m || m.role !== "assistant") continue;
-				if (!(typeof m.provider === "string" && m.provider.includes(providerMatch))) continue;
-				const ts =
-					typeof e.timestamp === "string"
-						? Date.parse(e.timestamp)
-						: typeof m.timestamp === "number"
-							? m.timestamp
-							: 0;
-				if (!ts || ts < cutoff) continue;
-				const u = m.usage || {};
-				input += u.input || 0;
-				output += u.output || 0;
-				cache += (u.cacheRead || 0) + (u.cacheWrite || 0);
-				total += u.totalTokens ?? (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-			}
-		}
-	}
-	return { total, input, output, cache };
-}
-
 export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let widgetOpen = false;
 
-	const windowH = Number(process.env.PI_USAGE_WINDOW_H ?? 5) || 5;
-	const windowMs = windowH * 3600 * 1000;
-
 	let quota: Quota | null = null;
-	let local: LocalTotals | null = null; // local fallback
 	let lastFetch = 0;
 	let fetching = false;
 
-	function providerMatch(ctx: any): string {
-		return process.env.PI_USAGE_PROVIDER ?? ctx?.model?.provider ?? "zai";
-	}
 	function globalRoot(ctx: any): string {
 		return path.dirname(ctx.sessionManager.getSessionDir());
 	}
@@ -221,8 +130,9 @@ export default function (pi: ExtensionAPI) {
 
 	async function refreshQuota(ctx: any): Promise<void> {
 		if (fetching) return;
-		// min 30s between fetches so message_end doesn't hammer the API
-		if (Date.now() - lastFetch < 30_000 && quota) return;
+		// min 30s between fetches so message_end doesn't hammer the API — also while the API keeps
+		// failing (quota still null): a bad key then costs one request per 30s, not one per message
+		if (Date.now() - lastFetch < 30_000) return;
 		fetching = true;
 		lastFetch = Date.now();
 		try {
@@ -248,40 +158,44 @@ export default function (pi: ExtensionAPI) {
 				const q = await fetchQuota(quotaBase(ctx), key);
 				if (q) quota = q;
 			}
-			// local fallback is always refreshed (feeds /usage details and the API-failure badge)
-			local = computeWindowLocal(globalRoot(ctx), windowMs, providerMatch(ctx));
 		} catch {
 			/* ignore */
 		} finally {
 			fetching = false;
-			publishBadge(ctx); // quota / local estimate just changed → refresh the status line
+			publishBadge(ctx); // quota may have changed → refresh the status line
 			if (widgetOpen) renderWidget(ctx);
 		}
 	}
 
 	/** Badge (colored) for the extension status line; undefined = nothing to show yet */
-	function zaiBadge(ctx: any, theme: any): string | undefined {
+	function zaiBadge(_ctx: any, theme: any): string | undefined {
 		if (quota?.tokens) {
 			const pct = quota.tokens.percentage;
 			const color = pct >= 90 ? "error" : pct >= 70 ? "warning" : "success";
-			return theme.fg(color, `zai ${windowH}h ${Math.round(pct)}%`);
+			return theme.fg(color, `zai 5h ${Math.round(pct)}%`);
 		}
-		if (local && local.total > 0) return `zai ${windowH}h ~${fmt(local.total)}`; // ~ marks a local estimate
-		return undefined; // loading/failed: omit the badge
+		return undefined; // loading / API unreachable: omit the badge
 	}
 
 	/** Publish the badge to the extension status line (third line of pi's native footer) */
 	function publishBadge(ctx: any): void {
 		if (ctx?.mode !== "tui") return;
-		// undefined = clear the entry (still loading / API failed and no local estimate)
+		// undefined = clear the entry (still loading / API failed)
 		ctx.ui.setStatus(STATUS_KEY, zaiBadge(ctx, ctx.ui.theme));
 	}
 
 	function renderWidget(ctx: any): void {
-		if (!quota && !local) return;
 		const th = ctx.ui.theme;
 		const lines: string[] = [];
 		lines.push(th.fg("accent", `zai · Zhipu GLM Coding Plan quota (${quotaBase(ctx)})`));
+		if (!quota) {
+			// still loading, no API key for this provider, or the API rejected / didn't answer
+			lines.push(th.fg("warning", "Quota unavailable: no response from the Zhipu / Z.ai quota API"));
+			lines.push(th.fg("dim", "Still loading, or the current provider's API key / network is not working — try /usage again"));
+			lines.push(th.fg("muted", "Source: Zhipu /api/monitor/usage/quota/limit · /usage to close"));
+			ctx.ui.setWidget(WIDGET_KEY, lines);
+			return;
+		}
 		if (quota?.level) lines.push(th.fg("dim", `Plan: ${quota.level}`));
 		if (quota?.tokens) {
 			const color = quota.tokens.percentage >= 90 ? "error" : quota.tokens.percentage >= 70 ? "warning" : "success";
@@ -291,7 +205,7 @@ export default function (pi: ExtensionAPI) {
 				lines.push(th.fg("dim", `  resets: ${new Date(quota.tokens.resetMs).toLocaleString()} (~${mins} min left)`));
 			}
 		} else {
-			lines.push(th.fg("warning", "5h token window: API unavailable (local estimate only)"));
+			lines.push(th.fg("warning", "5h token window: not reported by the API for this plan"));
 		}
 		if (quota?.weekly) {
 			const color = quota.weekly.percentage >= 90 ? "error" : quota.weekly.percentage >= 70 ? "warning" : "success";
@@ -307,14 +221,6 @@ export default function (pi: ExtensionAPI) {
 			if (quota.timeDetails?.length) {
 				lines.push(th.fg("dim", "  " + quota.timeDetails.map((d) => `${d.model} ${d.usage}`).join(" · ")));
 			}
-		}
-		if (local && local.total > 0) {
-			lines.push(
-				th.fg(
-					"dim",
-					`Local est. (~): ${fmt(local.total)} tok  in ${fmt(local.input)} out ${fmt(local.output)} cache ${fmt(local.cache)}`,
-				),
-			);
 		}
 		lines.push(th.fg("muted", "Source: Zhipu /api/monitor/usage/quota/limit · /usage to close"));
 		ctx.ui.setWidget(WIDGET_KEY, lines);

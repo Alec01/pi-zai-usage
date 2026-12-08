@@ -24,7 +24,7 @@ Displays Zhipu/Z.ai Coding Plan quotas directly in pi's footer — accurate acro
 
 - `zai 5h 28%` — 28% of the 5-hour rolling token window used, colored green/yellow/red by usage
 - Lives on the footer's extension status line, shared with other extensions' statuses (above: pi-token-speed's `⚡ TPS`)
-- When the server API is unreachable, falls back to scanning local session JSONLs for a **local approximation** (distinguished by a `~` prefix)
+- Server-side only: if the API is unreachable the badge is omitted — there is deliberately no local-session estimate, since a per-machine token count can't match the server's rolling window
 - `/usage` toggles a detail popup: plan tier / 5h tokens / weekly quota / tool quotas / reset times
 
 ## Data source
@@ -65,14 +65,12 @@ pi install git:github.com/Alec01/pi-zai-usage
 | Variable           | Default              | Meaning                                    |
 | ------------------ | -------------------- | ------------------------------------------ |
 | `PI_USAGE_BASE`    | auto per provider    | quota endpoint host                        |
-| `PI_USAGE_WINDOW_H`| `5`                  | rolling window hours for the local fallback|
-| `PI_USAGE_PROVIDER`| provider or `zai`    | provider substring match for local fallback|
 
 ## Rendering notes
 
 pi's native footer stays as it is (two lines: `cwd (branch) • session`, then stats + model). The badge is published with `ctx.ui.setStatus("zai-usage", …)`, so it appears on the footer's **extension status line** — the line below the stats line that pi fills with every extension's status, sorted by key. With pi-token-speed installed the row reads `⚡ TPS: 25.0 tok/s zai 5h 28%`; without it, just `zai 5h 28%`.
 
-The text is re-published only when the quota or local estimate changes (after each `message_end` and on a 60 s poll), so nothing scans the session on every frame. On narrow terminals pi truncates the row with `...`.
+The text is re-published only after each quota refresh (after `message_end` and on a 60 s poll, at most one request per 30 s — even while the API keeps failing), so nothing touches the session on every frame. On narrow terminals pi truncates the row with `...`.
 
 > Why not `setFooter()`? Earlier versions took the footer over to inline the badge into the stats line, which replaced pi's own layout and pushed other extensions' statuses onto a separate line. `setStatus` keeps the native footer and puts every badge on one shared row.
 
@@ -95,7 +93,7 @@ The text is re-published only when the quota or local estimate changes (after ea
 
 - `zai 5h 28%` — 5 小时滚动 token 窗口已用 28%，绿/黄/红按用量着色
 - 徽标位于 footer 的扩展状态行，与其他扩展的状态同行（上例为 pi-token-speed 的 `⚡ TPS`）
-- 当服务端 API 不可达时，回退到扫描本机会话 JSONL 做**本地近似**（`~` 前缀区分）
+- 只用服务端数据：API 不可达时不显示徽标——刻意不做本地会话估算，因为单机 token 计数对不上服务端的滚动窗口
 - `/usage` 命令弹出配额明细：套餐档位 / 5h token / 周配额 / 工具额度 / 重置时间，再次执行关闭
 
 ### 数据源
@@ -138,14 +136,12 @@ pi install git:github.com/Alec01/pi-zai-usage
 | 变量               | 默认                              | 说明                                       |
 | ------------------ | --------------------------------- | ------------------------------------------ |
 | `PI_USAGE_BASE`    | 按 provider 自动                  | 配额端点 host                              |
-| `PI_USAGE_WINDOW_H`| `5`                               | 本地回退的滚动窗口小时数                   |
-| `PI_USAGE_PROVIDER`| provider 或 `zai`                 | 本地回退的 provider 匹配子串               |
 
 ### 渲染说明
 
 不接管 pi 原生 footer（两行：`cwd (分支) • 会话名` / stats + 模型）。徽标通过 `ctx.ui.setStatus("zai-usage", …)` 发布，显示在 footer 的**扩展状态行**——stats 行下方那一行，pi 会把所有扩展的状态按 key 排序后拼在同一行。装了 pi-token-speed 时这一行是 `⚡ TPS: 25.0 tok/s zai 5h 28%`；没装时只有 `zai 5h 28%`。
 
-徽标文本只在配额 / 本地估算变化时重新发布（每次 `message_end` 之后与 60 秒轮询），不会每帧扫描会话。窄终端下由 pi 用 `...` 截断该行。
+徽标文本只在每次配额刷新后重新发布（`message_end` 之后与 60 秒轮询，至多每 30 秒一次请求——API 持续失败时也一样），不会每帧扫描会话。窄终端下由 pi 用 `...` 截断该行。
 
 > 为什么不再用 `setFooter()`？旧版本为了把徽标内联进 stats 行而接管了整个 footer，这会替换 pi 自己的布局，并把其他扩展的状态挤到单独一行。`setStatus` 保留原生 footer，让所有徽标共享同一行。
 
