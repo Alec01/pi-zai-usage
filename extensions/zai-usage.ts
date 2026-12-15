@@ -9,11 +9,11 @@
  *   Content-Type: application/json
  *   Accept-Language: en-US,en
  * Response data.limits[] (unit semantics from the z.ai frontend source):
- *   - TOKENS_LIMIT unit=3: 5-hour rolling token window (main badge)
- *   - TOKENS_LIMIT unit=6: weekly quota (some plans / international site only; shown in /usage)
- *   - TIME_LIMIT   unit=5: tools/search (monthly)
- * This extension uses TOKENS_LIMIT(unit=3) as the main badge — accurate across devices,
- * with reset countdown.
+ *   - TOKENS_LIMIT unit=3: 5-hour rolling token window (badge `zai 5h …`)
+ *   - TOKENS_LIMIT unit=6: weekly quota (badge `wk …`; some plans / international site only; details in /usage)
+ *   - TIME_LIMIT   unit=5: tools/search, monthly (badge `web …`; details in /usage)
+ * The badge shows every quota the API reports — `zai 5h 28% · wk 4% · web 0%`: one colored segment
+ * each, joined by a dim ` · `; segments the plan doesn't report are omitted.
  * No local-session fallback: a per-machine token count would not match the server-side window
  * (other devices, cache tokens, provider matching), so while the API is unreachable the badge
  * is simply omitted.
@@ -23,7 +23,7 @@
  * with other extensions' statuses, e.g. pi-token-speed's `⚡ TPS`):
  *   `~/proj (main) • session`
  *   `↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1`
- *   `⚡ TPS: 25.0 tok/s zai 5h 28%`
+ *   `⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%`
  * The status text is only re-published after each quota refresh (message_end, 60 s poll, at most
  * one request per 30 s) — nothing touches the session on every frame.
  *
@@ -52,6 +52,11 @@ interface Quota {
 	time: LimitTier | null; // TIME_LIMIT, unit=5 (tools/search, monthly)
 	timeDetails?: { model: string; usage: number }[];
 	queriedAt: number;
+}
+
+/** Badge/widget color for a usage percentage: green <70%, yellow 70–89%, red ≥90% */
+function tierColor(pct: number): string {
+	return pct >= 90 ? "error" : pct >= 70 ? "warning" : "success";
 }
 
 /** Fetch the quota endpoint; parse TOKENS_LIMIT(unit=3) and TIME_LIMIT. Uses Bearer auth. */
@@ -169,12 +174,16 @@ export default function (pi: ExtensionAPI) {
 
 	/** Badge (colored) for the extension status line; undefined = nothing to show yet */
 	function zaiBadge(_ctx: any, theme: any): string | undefined {
-		if (quota?.tokens) {
-			const pct = quota.tokens.percentage;
-			const color = pct >= 90 ? "error" : pct >= 70 ? "warning" : "success";
-			return theme.fg(color, `zai 5h ${Math.round(pct)}%`);
-		}
-		return undefined; // loading / API unreachable: omit the badge
+		if (!quota) return undefined; // loading / API unreachable: omit the badge
+		// one colored segment per quota the API reports; missing ones are omitted (no `--` placeholders)
+		const seg = (label: string, tier: LimitTier) =>
+			theme.fg(tierColor(tier.percentage), `${label} ${Math.round(tier.percentage)}%`);
+		const parts = [
+			quota.tokens ? seg("zai 5h", quota.tokens) : null,
+			quota.weekly ? seg("wk", quota.weekly) : null,
+			quota.time ? seg("web", quota.time) : null,
+		].filter((p): p is string => p !== null);
+		return parts.length ? parts.join(theme.fg("dim", " · ")) : undefined;
 	}
 
 	/** Publish the badge to the extension status line (third line of pi's native footer) */
@@ -198,8 +207,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (quota?.level) lines.push(th.fg("dim", `Plan: ${quota.level}`));
 		if (quota?.tokens) {
-			const color = quota.tokens.percentage >= 90 ? "error" : quota.tokens.percentage >= 70 ? "warning" : "success";
-			lines.push(th.fg(color, `5h token window: ${Math.round(quota.tokens.percentage)}% used`));
+			lines.push(th.fg(tierColor(quota.tokens.percentage), `5h token window: ${Math.round(quota.tokens.percentage)}% used`));
 			if (quota.tokens.resetMs) {
 				const mins = Math.max(0, Math.round((quota.tokens.resetMs - Date.now()) / 60000));
 				lines.push(th.fg("dim", `  resets: ${new Date(quota.tokens.resetMs).toLocaleString()} (~${mins} min left)`));
@@ -208,16 +216,14 @@ export default function (pi: ExtensionAPI) {
 			lines.push(th.fg("warning", "5h token window: not reported by the API for this plan"));
 		}
 		if (quota?.weekly) {
-			const color = quota.weekly.percentage >= 90 ? "error" : quota.weekly.percentage >= 70 ? "warning" : "success";
-			lines.push(th.fg(color, `Weekly quota: ${Math.round(quota.weekly.percentage)}% used`));
+			lines.push(th.fg(tierColor(quota.weekly.percentage), `Weekly quota (wk): ${Math.round(quota.weekly.percentage)}% used`));
 			if (quota.weekly.resetMs) {
 				const days = Math.max(0, Math.round((quota.weekly.resetMs - Date.now()) / 86400000));
 				lines.push(th.fg("dim", `  resets: ${new Date(quota.weekly.resetMs).toLocaleString()} (~${days}d left)`));
 			}
 		}
 		if (quota?.time) {
-			const color = quota.time.percentage >= 90 ? "error" : quota.time.percentage >= 70 ? "warning" : "success";
-			lines.push(th.fg(color, `Tools/search quota: ${Math.round(quota.time.percentage)}% used`));
+			lines.push(th.fg(tierColor(quota.time.percentage), `Tools/search (web): ${Math.round(quota.time.percentage)}% used`));
 			if (quota.timeDetails?.length) {
 				lines.push(th.fg("dim", "  " + quota.timeDetails.map((d) => `${d.model} ${d.usage}`).join(" · ")));
 			}
