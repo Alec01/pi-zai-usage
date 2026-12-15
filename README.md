@@ -18,12 +18,12 @@ Displays Zhipu/Z.ai Coding Plan quotas directly in pi's footer — accurate acro
 ```
 ~/proj (main) • session
 ↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1
-⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%
+⚡ TPS: 25.0 tok/s 5h 28% · wk 4% · web 0%
                   └──── badge
 ```
 
 - Badge segments, each colored green/yellow/red by its own usage, joined by a dim `·`; segments the plan doesn't report are omitted:
-    - `zai 5h 28%` — 5-hour rolling token window (`TOKENS_LIMIT` unit=3)
+    - `5h 28%` — 5-hour rolling token window (`TOKENS_LIMIT` unit=3)
     - `wk 4%` — weekly quota (`TOKENS_LIMIT` unit=6; some plans / international site only)
     - `web 0%` — tools/search, monthly (`TIME_LIMIT` unit=5)
 - Lives on the footer's extension status line, shared with other extensions' statuses (above: pi-token-speed's `⚡ TPS`)
@@ -43,7 +43,7 @@ Response `data.limits[]` (unit semantics from the z.ai frontend source):
 
 | type           | unit | meaning                                                |
 | -------------- | ---- | ------------------------------------------------------ |
-| `TOKENS_LIMIT` | 3    | 5-hour rolling token window (badge `zai 5h`)            |
+| `TOKENS_LIMIT` | 3    | 5-hour rolling token window (badge `5h`)            |
 | `TOKENS_LIMIT` | 6    | weekly quota (badge `wk`; some plans / intl site only)  |
 | `TIME_LIMIT`   | 5    | tools/search, monthly (badge `web`; details in `/usage`)|
 
@@ -71,7 +71,7 @@ pi install git:github.com/Alec01/pi-zai-usage
 
 ## Rendering notes
 
-pi's native footer stays as it is (two lines: `cwd (branch) • session`, then stats + model). The badge is published with `ctx.ui.setStatus("zai-usage", …)`, so it appears on the footer's **extension status line** — the line below the stats line that pi fills with every extension's status, sorted by key. With pi-token-speed installed the row reads `⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%`; without it, just `zai 5h 28% · wk 4% · web 0%`. Each badge segment is colored independently, so a yellow `wk 75%` can sit next to a green `zai 5h 12%`.
+pi's native footer stays as it is (two lines: `cwd (branch) • session`, then stats + model). The badge is published with `ctx.ui.setStatus("zai-usage", …)`, so it appears on the footer's **extension status line** — the line below the stats line that pi fills with every extension's status, sorted by key. With pi-token-speed installed the row reads `⚡ TPS: 25.0 tok/s 5h 28% · wk 4% · web 0%`; without it, just `5h 28% · wk 4% · web 0%`. Each badge segment is colored independently, so a yellow `wk 75%` can sit next to a green `5h 12%`.
 
 The text is re-published only after each quota refresh (after `message_end` and on a 60 s poll, at most one request per 30 s — even while the API keeps failing), so nothing touches the session on every frame. On narrow terminals pi truncates the row with `...`.
 
@@ -90,12 +90,12 @@ The text is re-published only after each quota refresh (after `message_end` and 
 ```
 ~/proj (main) • session
 ↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1
-⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%
+⚡ TPS: 25.0 tok/s 5h 28% · wk 4% · web 0%
                   └──── 徽标
 ```
 
 - 徽标分段显示，各段按自身用量绿/黄/红着色，用暗色 `·` 连接；套餐没有的段不显示：
-    - `zai 5h 28%` — 5 小时滚动 token 窗口（`TOKENS_LIMIT` unit=3）
+    - `5h 28%` — 5 小时滚动 token 窗口（`TOKENS_LIMIT` unit=3）
     - `wk 4%` — 周配额（`TOKENS_LIMIT` unit=6；部分套餐 / 仅国际站）
     - `web 0%` — 工具/搜索额度，按月（`TIME_LIMIT` unit=5）
 - 徽标位于 footer 的扩展状态行，与其他扩展的状态同行（上例为 pi-token-speed 的 `⚡ TPS`）
@@ -115,7 +115,7 @@ Authorization: Bearer <api_key>
 
 | type           | unit | 含义                                       |
 | -------------- | ---- | ------------------------------------------ |
-| `TOKENS_LIMIT` | 3    | 5 小时滚动 token 窗口（徽标 `zai 5h`）         |
+| `TOKENS_LIMIT` | 3    | 5 小时滚动 token 窗口（徽标 `5h`）         |
 | `TOKENS_LIMIT` | 6    | 周配额（徽标 `wk`；部分套餐/国际站才有）       |
 | `TIME_LIMIT`   | 5    | 工具/搜索类，月度（徽标 `web`；`/usage` 有详情）|
 
@@ -145,7 +145,7 @@ pi install git:github.com/Alec01/pi-zai-usage
 
 ### 渲染说明
 
-不接管 pi 原生 footer（两行：`cwd (分支) • 会话名` / stats + 模型）。徽标通过 `ctx.ui.setStatus("zai-usage", …)` 发布，显示在 footer 的**扩展状态行**——stats 行下方那一行，pi 会把所有扩展的状态按 key 排序后拼在同一行。装了 pi-token-speed 时这一行是 `⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%`；没装时只有 `zai 5h 28% · wk 4% · web 0%`。徽标各段独立着色，黄色的 `wk 75%` 可以和绿色的 `zai 5h 12%` 并排显示。
+不接管 pi 原生 footer（两行：`cwd (分支) • 会话名` / stats + 模型）。徽标通过 `ctx.ui.setStatus("zai-usage", …)` 发布，显示在 footer 的**扩展状态行**——stats 行下方那一行，pi 会把所有扩展的状态按 key 排序后拼在同一行。装了 pi-token-speed 时这一行是 `⚡ TPS: 25.0 tok/s 5h 28% · wk 4% · web 0%`；没装时只有 `5h 28% · wk 4% · web 0%`。徽标各段独立着色，黄色的 `wk 75%` 可以和绿色的 `5h 12%` 并排显示。
 
 徽标文本只在每次配额刷新后重新发布（`message_end` 之后与 60 秒轮询，至多每 30 秒一次请求——API 持续失败时也一样），不会每帧扫描会话。窄终端下由 pi 用 `...` 截断该行。
 

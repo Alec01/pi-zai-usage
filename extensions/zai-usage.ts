@@ -9,10 +9,10 @@
  *   Content-Type: application/json
  *   Accept-Language: en-US,en
  * Response data.limits[] (unit semantics from the z.ai frontend source):
- *   - TOKENS_LIMIT unit=3: 5-hour rolling token window (badge `zai 5h …`)
+ *   - TOKENS_LIMIT unit=3: 5-hour rolling token window (badge `5h …`)
  *   - TOKENS_LIMIT unit=6: weekly quota (badge `wk …`; some plans / international site only; details in /usage)
  *   - TIME_LIMIT   unit=5: tools/search, monthly (badge `web …`; details in /usage)
- * The badge shows every quota the API reports — `zai 5h 28% · wk 4% · web 0%`: one colored segment
+ * The badge shows every quota the API reports — `5h 28% · wk 4% · web 0%`: one colored segment
  * each, joined by a dim ` · `; segments the plan doesn't report are omitted.
  * No local-session fallback: a per-machine token count would not match the server-side window
  * (other devices, cache tokens, provider matching), so while the API is unreachable the badge
@@ -23,7 +23,7 @@
  * with other extensions' statuses, e.g. pi-token-speed's `⚡ TPS`):
  *   `~/proj (main) • session`
  *   `↑1k ↓227 R50k CH92.3% $0.123 70.5%/200K (auto)        glm-5.1`
- *   `⚡ TPS: 25.0 tok/s zai 5h 28% · wk 4% · web 0%`
+ *   `⚡ TPS: 25.0 tok/s 5h 28% · wk 4% · web 0%`
  * The status text is only re-published after each quota refresh (message_end, 60 s poll, at most
  * one request per 30 s) — nothing touches the session on every frame.
  *
@@ -179,7 +179,7 @@ export default function (pi: ExtensionAPI) {
 		const seg = (label: string, tier: LimitTier) =>
 			theme.fg(tierColor(tier.percentage), `${label} ${Math.round(tier.percentage)}%`);
 		const parts = [
-			quota.tokens ? seg("zai 5h", quota.tokens) : null,
+			quota.tokens ? seg("5h", quota.tokens) : null,
 			quota.weekly ? seg("wk", quota.weekly) : null,
 			quota.time ? seg("web", quota.time) : null,
 		].filter((p): p is string => p !== null);
