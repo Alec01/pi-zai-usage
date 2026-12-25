@@ -1,10 +1,13 @@
 {
   "name": "@alecliu/pi-zai-usage",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "pi extension: shows your real server-side quota for Zhipu GLM / Z.ai Coding Plan on the footer status line (5h token window, weekly quota, tool quotas), and a /usage detail command.",
   "keywords": [
     "pi-package"
   ],
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.ts\""
+  },
   "license": "MIT",
   "author": {
     "name": "Alec",
